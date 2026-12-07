@@ -49,6 +49,14 @@ class FakeLLM:
             if "Details from the user" in p:
                 return _Msg(json.dumps({"needs_clarification": False, "questions": []}))
             return _Msg(json.dumps({"needs_clarification": True, "questions": ["Which platform: SONiC or another?", "What state does the neighbor show?"]}))
+        # These are scripted protocol responses, not factual-quality judgments.
+        if "You independently review a draft network-operations answer." in p:
+            return _Msg(json.dumps({"approved": True, "reason": "Scripted offline review response"}))
+        if '"answerable": true or false' in p:
+            return _Msg(json.dumps({
+                "answerable": True,
+                "answer": "The context describes this [1]. A second detail follows [2].",
+            }))
         if "route questions" in p: return _Msg("not json")
         if "check search results" in p: return _Msg(json.dumps({"sufficient": True, "reason": "test"}))
         if "Rewrite the question" in p: return _Msg("bgp router id")
@@ -63,7 +71,15 @@ def env(tmp_path_factory):
     store = QdrantVectorStore(client=client, collection_name="t", embedding=BoW())
     docs, _ = rag_demo.load_and_validate()
     chunks, ids = rag_demo.make_chunks(docs)
-    store.add_documents(chunks, ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, i)) for i in ids])
+    point_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, i)) for i in ids]
+    store.add_documents(chunks, ids=point_ids)
+
+    for point_id, chunk in zip(point_ids, chunks):
+        client.set_payload(
+            collection_name="t",
+            points=[point_id],
+            payload={"source_id": chunk.metadata["source"]},
+        )
     rag_demo.COLLECTION = "t"
     ag._store, ag._LLM_OVERRIDE, ag.MIN_SCORE = store, FakeLLM(), 0.0
     ag.AUDIT_PATH = tmp / "audit.jsonl"

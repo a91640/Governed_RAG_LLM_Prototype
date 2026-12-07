@@ -45,6 +45,14 @@ def backend_health() -> dict:
     return _health(client.name)
 
 
+def _new_conversation() -> None:
+    ss = st.session_state
+    ss.messages, ss.session_id = [], uuid.uuid4().hex[:12]
+    ss.pop("pending", None)
+    ss.pop("selected_question", None)
+    ss.pop("clarification_answer", None)
+
+
 def sidebar() -> dict:
     ss = st.session_state
     ss.setdefault("role", ROLES[0])
@@ -69,12 +77,13 @@ def sidebar() -> dict:
         st.markdown(f"**Model:** `{h.get('model', '?')}`  \n**Collection:** `{h.get('collection', '?')}`  \n"
                     f"**LangSmith tracing:** {'🟢 on' if h.get('tracing') else '⚪ off'}")
         st.caption("Public corpus only. Do not enter passwords, keys or customer data.")
-        if st.button("Clear conversation", width="stretch"):
-            ss.messages, ss.session_id = [], uuid.uuid4().hex[:12]
+        if st.button("New conversation", width="stretch"):
+            _new_conversation()
             st.rerun()
-    ctx = (ss.role, ss.source_label)
-    if ss.get("ctx") != ctx:                                      # a new role or source starts a new conversation
-        ss.ctx, ss.session_id = ctx, uuid.uuid4().hex[:12]
+    ctx = (ss.role, ss.source_label, ss.mode_label)
+    if ss.get("ctx") != ctx:                 # old replies must not cross role, source or workflow boundaries
+        _new_conversation()
+        ss.ctx = ctx
     source = None if ss.source_label.startswith("Auto") else ss.source_label
     return {"role": ss.role, "source": source, "mode": MODES[ss.mode_label], "show_steps": ss.show_steps,
             "session_id": ss.session_id, "health": h}

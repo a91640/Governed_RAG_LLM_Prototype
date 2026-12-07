@@ -12,7 +12,7 @@ except Exception:
     pass
 
 from services.client import ServiceError, get_client
-from services.ui import render_result, sidebar
+from services.ui import _new_conversation, render_result, sidebar
 
 st.set_page_config(page_title="Governed RAG: Network Operations", page_icon="🛰️", layout="wide")
 cfg = sidebar()
@@ -108,11 +108,50 @@ with st.sidebar:
             st.session_state.selected_question = (
                 "What are the main components of a 5G core network?"
             )
+last_result = next((msg["result"] for msg in reversed(st.session_state.messages)
+                    if msg["role"] == "assistant"), {})
+conversation = last_result.get("conversation") or {}
+awaiting_details = cfg["mode"] == "agentic" and last_result.get("decision") == "needs_clarification"
+if conversation:
+    with st.expander("Conversation context", expanded=awaiting_details):
+        st.caption("Recent user-provided context for this conversation. Use New conversation to clear it. Context helps interpret requests; answers still require approved sources.")
+        st.markdown("**Original question**")
+        st.write(conversation["original_question"])
+        for i, answer in enumerate(conversation["clarification_answers"], 1):
+            st.markdown(f"**Your clarification {i}**")
+            st.write(answer)
+        for i, question in enumerate(conversation.get("follow_up_questions", []), 1):
+            st.markdown(f"**Your follow-up {i}**")
+            st.write(question)
+        st.caption("Memory is held by the backend process and expires after inactivity. A backend restart clears it.")
+
+clarification_reply = None
+# A suggested question starts a new request rather than becoming an answer to a pending question.
+if awaiting_details and st.session_state.selected_question:
+    selected = st.session_state.selected_question
+    _new_conversation()
+    st.session_state.pending = selected
+    st.rerun()
+if awaiting_details:
+    st.info("Please answer the clarification below, or select New conversation to ask a different question.")
+    with st.form("clarification_reply", clear_on_submit=True):
+        for question in last_result.get("questions", []):
+            st.write(question)
+        details = st.text_area("Your clarification", key="clarification_answer",
+                               max_chars=2000, help="Do not include passwords, keys or customer data.")
+        if st.form_submit_button("Continue with these details"):
+            if details.strip():
+                clarification_reply = details.strip()
+            else:
+                st.warning("Enter a clarification before continuing.")
+
 typed_question = st.chat_input(
-    "Ask a question about OpenConfig, SONiC, Open5GS, RFCs, or network protocols..."
+    "Reply to the clarification above..." if awaiting_details else
+    "Ask a question about OpenConfig, SONiC, Open5GS, RFCs, or network protocols...",
+    max_chars=2000,
 )
 
-prompt = st.session_state.selected_question or typed_question
+prompt = clarification_reply or st.session_state.selected_question or st.session_state.pop("pending", None) or typed_question
 st.session_state.selected_question = None
 if prompt:
     st.session_state.messages.append({"role": "user", "content": prompt})
@@ -120,9 +159,9 @@ if prompt:
         st.markdown(prompt)
     with st.chat_message("assistant"):
         try:
-            with st.spinner("Searching approved knowledge…"):
+            with st.spinner("Checking your question and approved sources…"):
                 result = get_client().ask(prompt, cfg["role"], cfg["source"], cfg["session_id"], cfg["mode"])
-            render_result(result, cfg["show_steps"])
             st.session_state.messages.append({"role": "assistant", "result": result})
+            st.rerun()
         except ServiceError as exc:
             st.error(str(exc))

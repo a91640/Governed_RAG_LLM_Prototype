@@ -1,5 +1,6 @@
 import pytest
 
+import agentic_rag as ag
 from services import rag_service as svc
 
 
@@ -31,11 +32,100 @@ def test_role_without_access_gets_no_evidence():
     assert r["decision"] == "refused_no_evidence" and r["evidence"] == []
 
 
-def test_clarification_conversation():
-    r1 = svc.ask("My BGP session is down. Please help.", "network_operator", None, "s1")
+@pytest.mark.parametrize("has_evidence", [True, False])
+def test_clarification_conversation(monkeypatch, has_evidence):
+    # Isolate conversation wiring from the corpus and embedding ranking.
+    # The scripted model still passes through grading, validation and review.
+    searches = []
+
+    def controlled_search(query, source=None, role="network_operator", **kwargs):
+        searches.append((query, source, role))
+        assert source == "sonic"
+        assert role == "network_operator"
+        assert "Active" in query and "BGP" in query
+        if not has_evidence:
+            return []
+        return [
+            {
+                "chunk_id": f"clarification-test-{i}",
+                "point_id": f"clarification-test-{i}",
+                "source": "sonic-operations",
+                "product": "sonic-operations",
+                "file": "offline-diagnostic-fixture.md",
+                "url": "https://example.org/offline-test-fixture",
+                "score": 0.9,
+                "text": text,
+            }
+            for i, text in enumerate([
+                "Offline fixture: investigate BGP Active by checking peer reachability.",
+                "Offline fixture: check the BGP neighbor state and session logs.",
+            ], 1)
+        ]
+
+    monkeypatch.setattr(ag, "search_knowledge", controlled_search)
+    session_id = f"clarification-controlled-{has_evidence}"
+    r1 = svc.ask("My BGP session is down. Please help.", "network_operator", None, session_id)
     assert r1["decision"] == "needs_clarification" and r1["questions"]
-    r2 = svc.ask("SONiC switch, neighbor stuck in Active", "network_operator", None, "s1")
-    assert r2["decision"] == "answered"
+    assert searches == []
+    r2 = svc.ask("SONiC switch, neighbor stuck in Active", "network_operator", None, session_id)
+    assert searches
+    assert r2["decision"] == ("answered" if has_evidence else "refused_no_evidence")
+    if has_evidence:
+        assert r2["sources"] and r2["evidence"]
+    else:
+        assert r2["sources"] == [] and r2["evidence"] == []
+    assert r2["conversation"] == {
+        "original_question": "My BGP session is down. Please help.",
+        "clarification_answers": ["SONiC switch, neighbor stuck in Active"],
+        "follow_up_questions": [],
+        "clarification_round": 1,
+        "max_clarification_rounds": 2,
+        "awaiting_clarification": False,
+    }
+
+
+def test_failed_clarification_can_be_retried_without_duplicate_details(monkeypatch):
+    session = ag.Session()
+    session.say("My BGP session is down. Please help.")
+    real_run = ag.run_agent
+
+    def unavailable(*a, **kw):
+        raise RuntimeError("Dependency temporarily unavailable")
+
+    monkeypatch.setattr(ag, "run_agent", unavailable)
+    with pytest.raises(RuntimeError):
+        session.say("SONiC switch, neighbor stuck in Active")
+    assert session.pending and session.rounds == 0 and session.details == []
+    monkeypatch.setattr(ag, "run_agent", real_run)
+    result = session.say("SONiC switch, neighbor stuck in Active")
+    assert result["conversation"]["clarification_round"] == 1
+    assert len(result["conversation"]["clarification_answers"]) == 1
+
+
+def test_clarification_limit_keeps_all_replies_and_stops_asking(monkeypatch):
+    real_call = ag._call_json
+
+    def keep_asking(prompt, default):
+        if "intake step" in prompt:
+            return {"needs_clarification": True, "questions": ["What state does the neighbor show?"]}
+        return real_call(prompt, default)
+
+    monkeypatch.setattr(ag, "_call_json", keep_asking)
+    session = ag.Session()
+    assert session.say("My BGP session is down. Please help.")["decision"] == "needs_clarification"
+    assert session.say("SONiC switch")["decision"] == "needs_clarification"
+    result = session.say("Neighbor stuck in Active")
+    assert result["decision"] != "needs_clarification"
+    assert "clarify:limit" in result["path"]
+    assert result["conversation"]["clarification_answers"] == ["SONiC switch", "Neighbor stuck in Active"]
+
+
+def test_conversation_details_do_not_cross_session_or_role():
+    svc.ask("My BGP session is down. Please help.", "network_operator", session_id="isolated")
+    other = svc.ask("What is BMP?", "network_operator", session_id="different")
+    guest = svc.ask("What is BMP?", "guest", session_id="isolated")
+    assert other["conversation"]["original_question"] == "What is BMP?"
+    assert guest["conversation"]["clarification_answers"] == []
 
 
 def test_plain_mode():
