@@ -1,0 +1,23 @@
+# Allow only application code and public manifest configuration into this build.
+# Runtime data is supplied by the existing ./data bind mount.
+**
+!Dockerfile.local
+!requirements-container.txt
+!*.py
+!services/
+!services/**
+!pages/
+!pages/**
+!manifests/
+!manifests/**
+**/__pycache__/**
+**/*.py[cod]
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.zip
+**/*.ipynb
+agentic_rag_backup.py
+check_*.py
+install_*.py

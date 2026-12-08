@@ -1,0 +1,61 @@
+name: governed-rag-local
+
+services:
+  api:
+    image: governed-rag-app:checkpoint-local
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    env_file:
+      - .env
+    environment:
+      QDRANT_URL: http://qdrant-recovery:6333
+      RAG_API_KEY: "${RAG_API_KEY:?Set RAG_API_KEY in your existing .env}"
+    command: [uvicorn, "api:app", --host, 0.0.0.0, --port, "8000", --workers, "1"]
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:18001:8000"
+    networks: [rag]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10)); assert r.get('status') == 'ok', r.get('status')"
+      interval: 20s
+      timeout: 15s
+      start_period: 45s
+      retries: 5
+
+  ui:
+    image: governed-rag-app:checkpoint-local
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    env_file:
+      - .env
+    environment:
+      RAG_API_URL: http://api:8000
+      RAG_API_KEY: "${RAG_API_KEY:?Set RAG_API_KEY in your existing .env}"
+      QDRANT_URL: http://qdrant-recovery:6333
+    command: [streamlit, run, app.py, --server.address, 0.0.0.0, --server.port, "8501", --server.headless, "true"]
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:18501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [rag]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=10)"]
+      interval: 20s
+      timeout: 15s
+      start_period: 30s
+      retries: 5
+
+networks:
+  rag:
+    external: true
+    name: governed-rag-local
