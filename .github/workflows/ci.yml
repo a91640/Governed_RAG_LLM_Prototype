@@ -2,181 +2,64 @@ name: CI - Test and Build Governed RAG
 
 on:
   push:
-    branches:
-      - main
+    branches: [main, ci-deployment-update]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  IMAGE_NAME: a91640/governed-rag
 concurrency:
-  group: governed-rag-${{ github.ref }}
-  cancel-in-progress: false
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    name: Test application
+    name: Offline application tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
-      AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
-      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
-      AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
-      AZURE_OPENAI_EMBEDDING_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_EMBEDDING_DEPLOYMENT }}
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      AZURE_OPENAI_ENDPOINT: https://example.openai.azure.com/
+      AZURE_OPENAI_API_KEY: test-key-not-used
+      AZURE_OPENAI_CHAT_DEPLOYMENT: rag-chat
+      AZURE_OPENAI_EMBEDDING_DEPLOYMENT: rag-embeddings
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+      RAG_API_URL: ""
     steps:
-      - name: Check out source code
+      - name: Check out source
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-container.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-app.txt
-          pip install pytest
+          python -m pip install -r requirements-container.txt pytest httpx numpy
+          python -m pip check
 
       - name: Check Python syntax
         run: |
-          python -m compileall api.py app.py agentic_rag.py rag_demo.py
+          python -m compileall -q api.py app.py agentic_rag.py rag_demo.py services pages tests
 
-      - name: Run tests
-        run: |
-          python -m pytest -q tests
+      - name: Run offline tests
+        run: python -m pytest -q tests
 
-  build-and-push:
-    name: Build and push Docker image
+  build:
+    name: Verify container build
     needs: test
     runs-on: ubuntu-latest
-
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
+    timeout-minutes: 30
     steps:
-      - name: Check out source code
+      - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          tags: |
-            ${{ env.IMAGE_NAME }}:latest
-            ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-
-  deploy:
-    name: Deploy to AKS
-    needs: build-and-push
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    env:
-      KUBECONFIG: /tmp/aks-kubeconfig.json
-
-    steps:
-      - name: Configure Kubernetes connection
-        id: connection
-        env:
-          AKS_SERVER: ${{ secrets.AKS_SERVER }}
-          AKS_SECRET_JSON: ${{ secrets.AKS_SERVICE_ACCOUNT_SECRET }}
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import base64
-          import json
-          import os
-          import ssl
-          import urllib.request
-          from pathlib import Path
-
-          raw = os.environ.get("AKS_SECRET_JSON", "").strip()
-
-          if not raw:
-              raise SystemExit("::error::AKS_SERVICE_ACCOUNT_SECRET is empty or unavailable.")
-
-          try:
-              secret = json.loads(raw)
-          except json.JSONDecodeError:
-              raise SystemExit("::error::AKS_SERVICE_ACCOUNT_SECRET contains invalid JSON.")
-
-          if not isinstance(secret, dict) or not isinstance(secret.get("data"), dict):
-              raise SystemExit("::error::Expected a Kubernetes Secret JSON object.")
-
-          if not all(secret["data"].get(key) for key in ("token", "ca.crt")):
-              raise SystemExit("::error::Secret JSON is missing data.token or data.ca.crt.")
-          data = secret["data"]
-          token = base64.b64decode(data["token"]).decode().strip()
-          print(f"::add-mask::{token}")
-          server = os.environ["AKS_SERVER"].strip().rstrip("/")
-          config = {
-              "apiVersion": "v1",
-              "kind": "Config",
-              "clusters": [{
-                  "name": "aks",
-                  "cluster": {
-                      "server": server,
-                      "certificate-authority-data": data["ca.crt"],
-                  },
-              }],
-              "users": [{
-                  "name": "github-deployer",
-                  "user": {"token": token},
-              }],
-              "contexts": [{
-                  "name": "aks",
-                  "context": {
-                      "cluster": "aks",
-                      "user": "github-deployer",
-                      "namespace": "governed-rag",
-                  },
-              }],
-              "current-context": "aks",
-          }
-
-          path = Path(os.environ["KUBECONFIG"])
-          path.write_text(json.dumps(config), encoding="utf-8")
-          path.chmod(0o600)
-
-          ca = base64.b64decode(data["ca.crt"]).decode()
-          request = urllib.request.Request(
-              server + "/version",
-              headers={"Authorization": f"Bearer {token}"},
-          )
-          with urllib.request.urlopen(
-              request,
-              context=ssl.create_default_context(cadata=ca),
-              timeout=30,
-          ) as response:
-              version = json.load(response)["gitVersion"].split("+")[0]
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"kubectl_version={version}\n")
-          PY
-
-      - name: Install matching kubectl
-        uses: azure/setup-kubectl@v4
-        with:
-          version: ${{ steps.connection.outputs.kubectl_version }}
-
-      - name: Deploy API and UI
-        shell: bash
-        run: |
-          set -euo pipefail
-          IMAGE="${IMAGE_NAME}:sha-${GITHUB_SHA}"
-          kubectl -n governed-rag set image deployment/rag-api rag-api="$IMAGE"
-          kubectl -n governed-rag rollout status deployment/rag-api --timeout=300s
-          kubectl -n governed-rag set image deployment/rag-ui rag-ui="$IMAGE"
-          kubectl -n governed-rag rollout status deployment/rag-ui --timeout=300s
+      - name: Build application image
+        run: docker build --file Dockerfile.local --tag governed-rag:ci .
