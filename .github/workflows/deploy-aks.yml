@@ -1,4 +1,4 @@
-﻿name: CD - Deploy Governed RAG to AKS
+name: CD - Deploy Governed RAG to AKS
 
 on:
   push:
@@ -86,7 +86,7 @@ jobs:
           set -euo pipefail
           STATE=$(az aks show -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --query provisioningState -o tsv)
           test "$STATE" = "Succeeded" || { echo "::error::AKS provisioning state is $STATE"; exit 1; }
-          VERSION=$(az aks show -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --query kubernetesVersion -o tsv)
+          VERSION=$(az aks show -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --query currentKubernetesVersion -o tsv)
           echo "kubectl_version=v${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Install matching kubectl
@@ -150,5 +150,3 @@ jobs:
         run: |
           kubectl --context governed-rag-aks -n governed-rag get deployments rag-api rag-ui || true
           kubectl --context governed-rag-aks -n governed-rag get pods || true
-
-
