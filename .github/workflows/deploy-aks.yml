@@ -1,4 +1,4 @@
-name: CD - Deploy Governed RAG to AKS
+﻿name: CD - Deploy Governed RAG to AKS
 
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
       ACR_SERVER: governedrag91640acr.azurecr.io
       AKS_RESOURCE_GROUP: rg-governed-rag-dev
       AKS_CLUSTER: aks-governed-rag-dev
-      KUBECONFIG: ${{ runner.temp }}/governed-rag-aks.config
+      KUBECONFIG: /tmp/governed-rag-aks.config
     steps:
       - name: Check out tested source
         uses: actions/checkout@v4
@@ -150,3 +150,4 @@ jobs:
         run: |
           kubectl --context governed-rag-aks -n governed-rag get deployments rag-api rag-ui || true
           kubectl --context governed-rag-aks -n governed-rag get pods || true
+
