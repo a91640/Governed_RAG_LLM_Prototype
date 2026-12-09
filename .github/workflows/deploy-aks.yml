@@ -151,3 +151,4 @@ jobs:
           kubectl --context governed-rag-aks -n governed-rag get deployments rag-api rag-ui || true
           kubectl --context governed-rag-aks -n governed-rag get pods || true
 
+
