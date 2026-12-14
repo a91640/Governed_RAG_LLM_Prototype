@@ -4,7 +4,7 @@ metadata:
   name: governed-rag-ingress
   namespace: governed-rag
 spec:
-  ingressClassName: nginx
+  ingressClassName: traefik
   rules:
     - host: rag.localhost
       http:

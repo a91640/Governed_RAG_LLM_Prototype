@@ -61,7 +61,10 @@ spec:
 
           env:
             - name: RAG_API_URL
-              value: "http://rag-api:8000"
+              valueFrom:
+                configMapKeyRef:
+                  name: rag-runtime-config
+                  key: RAG_API_URL
             - name: STREAMLIT_BROWSER_GATHER_USAGE_STATS
               value: "false"
             - name: STREAMLIT_SERVER_HEADLESS
