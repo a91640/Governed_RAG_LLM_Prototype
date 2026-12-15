@@ -85,7 +85,7 @@ def ask(question: str, role: str, source: str | None = None, session_id: str | N
                                     "llm_calls", "search_calls", "top_score", "sources", "subqueries", "conversation")} | {
                 "evidence": [
             {
-                key: (h.get(key) or "")[:300] if key == "text" else h.get(key)
+             key: (h.get(key) or "") if key == "text" else h.get(key)
                 for key in (
                     "chunk_id", "point_id", "source", "product",
                     "file", "url", "score", "text"
