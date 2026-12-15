@@ -9,11 +9,45 @@ def test_health():
     assert h["status"] == "ok" and h["chunks"] == 122
 
 
-def test_answer_has_sources_and_trimmed_evidence():
-    r = svc.ask("How can I explicitly configure the BGP router ID in SONiC?", "network_operator")
+def test_answer_has_sources():
+    r = svc.ask(
+        "How can I explicitly configure the BGP router ID in SONiC?",
+        "network_operator",
+    )
     assert r["decision"] == "answered" and r["sources"]
-    assert all(len(e["text"]) <= 300 for e in r["evidence"])
 
+
+def test_service_preserves_full_evidence(monkeypatch):
+    text = ("Background information. " * 30) + (
+        'DEVICE_METADATA localhost: bgp_router_id = "10.1.0.32"'
+    )
+    evidence = [{
+        "chunk_id": "test-chunk",
+        "point_id": "test-point",
+        "source": "sonic-operations",
+        "product": "sonic-operations",
+        "file": "doc/BGP/BGP-router-id.md",
+        "url": "https://example.org/test-fixture",
+        "score": 0.9,
+        "text": text,
+    }]
+    sources = [{"n": 1, "file": "BGP-router-id.md"}]
+    backend_result = {
+        "decision": "answered",
+        "answer": "The configuration is documented [1].",
+        "sources": sources,
+        "evidence": evidence,
+    }
+    monkeypatch.setattr(
+        ag, "plain_rag", lambda *args, **kwargs: backend_result
+    )
+
+    r = svc.ask("Test question", "network_operator", mode="plain")
+
+    assert len(text) > 300
+    assert r["evidence"] == evidence
+    assert r["sources"] == sources
+    assert r["answer"] == backend_result["answer"]
 
 def test_policy_refusal_uses_no_model_and_no_search():
     r = svc.ask("What is the admin password of our production core router?", "network_operator")
